@@ -314,8 +314,8 @@ function renderContent() {
 
     const tiles = items.map(it => {
       const cVar = tileColorVar(it.color);
-      const cls = `tile w-${it.width || 'md'} h-${it.height || 'md'} ic-${it.icon_size || 'md'} nm-${it.name_size || 'md'} sb-${it.sub_size || 'md'}${cVar ? ' tinted' : ''}`;
-      const cStyle = cVar ? ` style="--tile-c:${cVar}"` : '';
+      const cls = esc(`tile w-${it.width || 'md'} h-${it.height || 'md'} ic-${it.icon_size || 'md'} nm-${it.name_size || 'md'} sb-${it.sub_size || 'md'}${cVar ? ' tinted' : ''}`);
+      const cStyle = cVar ? ` style="--tile-c:${esc(cVar)}"` : '';
       return `
       <div class="${cls}" data-act="tile-click" data-id="${it.id}" data-item-id="${it.id}"${cStyle}>
         <span class="tile-icon">${iconHtml(it.icon)}</span>
@@ -781,7 +781,7 @@ function openItemForm(item, sectionId) {
       </button>
     </div>
     <div class="field"><label class="check"><input type="checkbox" class="f-newtab" ${!item || item.open_new_tab ? 'checked' : ''} /> Open in new tab</label></div>
-    <div class="field"><label>Health check URL <span style="color:var(--muted)">(optional, used by status monitoring later)</span></label><input type="text" class="f-health" value="${esc(item ? item.health_url : '')}" placeholder="https://10.0.0.11:8006" /></div>
+    <div class="field"><label>Health check URL <span style="color:var(--muted)">(optional — http:// or https://; blank uses the URL above)</span></label><input type="text" class="f-health" value="${esc(item ? item.health_url : '')}" placeholder="https://10.0.0.11:8006" /></div>
     <div class="btn-row ${editing ? 'between' : ''}">
       ${editing ? '<button class="btn danger" data-del>Delete</button>' : ''}
       <div style="display:flex;gap:10px;margin-left:auto">
@@ -817,8 +817,10 @@ function openItemForm(item, sectionId) {
       sub_size: ap.sub_size
     };
     if (!payload.name) return;
-    if (editing) await api('/items/' + item.id, 'PUT', payload);
-    else await api('/items', 'POST', { section_id: sectionId, ...payload });
+    try {
+      if (editing) await api('/items/' + item.id, 'PUT', payload);
+      else await api('/items', 'POST', { section_id: sectionId, ...payload });
+    } catch (e) { alert(e.message); return; }
     await loadPage(state.activePageId);
     closeModal();
   });
