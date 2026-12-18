@@ -33,7 +33,16 @@ function checkUrl(rawUrl, timeoutMs) {
   });
 }
 
+// One round at a time: if checks are still waiting on slow/timing-out services when the
+// next tick (or a settings change) comes along, skip it instead of stacking rounds up.
+let running = false;
 async function runChecks(timeoutMs) {
+  if (running) return;
+  running = true;
+  try { await checkAll(timeoutMs); } finally { running = false; }
+}
+
+async function checkAll(timeoutMs) {
   const items = db.prepare('SELECT id, url, health_url FROM items').all();
   const seen = new Set();
   await Promise.all(items.map(async (it) => {
@@ -53,6 +62,8 @@ function getTimeoutMs() {
 }
 
 // Interval precedence: the `check_interval` setting (seconds, set in the UI) > CHECK_INTERVAL_MS env > 30s.
+// Both are floored at 5s (0 = disabled) so a typo can't hammer services.
+const MIN_INTERVAL_MS = 5000;
 export function getIntervalMs() {
   const row = db.prepare('SELECT value FROM settings WHERE key=?').get('check_interval');
   if (row && row.value != null && row.value !== '') {
@@ -60,7 +71,8 @@ export function getIntervalMs() {
     if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
   }
   const env = Number(process.env.CHECK_INTERVAL_MS);
-  return Number.isFinite(env) && env >= 0 ? env : 30000;
+  if (!Number.isFinite(env) || env < 0) return 30000;
+  return env === 0 ? 0 : Math.max(env, MIN_INTERVAL_MS);
 }
 
 let timer = null;

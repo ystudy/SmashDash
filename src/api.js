@@ -26,6 +26,32 @@ function publicUser(u) {
   return { id: u.id, username: u.username, role: u.role, theme: u.theme, sidebar_collapsed: !!u.sidebar_collapsed, avatar: u.avatar || null };
 }
 
+// ---- Item field validation ----
+// The frontend drops these values into class/style attributes and window.open(), so only
+// accept what the UI itself can produce.
+const TILE_SIZES = ['sm', 'md', 'lg'];            // width / height
+const TEXT_SIZES = ['sm', 'md', 'lg', 'xl'];      // icon_size / name_size / sub_size
+const TILE_COLORS = ['default', 'accent', 'blue', 'teal', 'green', 'purple', 'amber', 'red', 'pink', 'gray'];
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+// Browsers ignore whitespace/control chars when reading a URL scheme ("java\tscript:" runs),
+// so strip them before checking. Other schemes (ssh://, rdp://, smb://…) stay allowed.
+function isScriptUrl(url) {
+  const norm = String(url).replace(/[\u0000-\u0020]/g, '').toLowerCase();
+  return /^(javascript|vbscript|data):/.test(norm);
+}
+
+function itemFieldError(b) {
+  const given = (k) => b[k] !== undefined && b[k] !== null && b[k] !== '';
+  if (given('url') && isScriptUrl(b.url)) return 'URL scheme not allowed';
+  if (given('health_url') && !/^https?:\/\//i.test(String(b.health_url).trim()))
+    return 'Health check URL must start with http:// or https://';
+  for (const k of ['width', 'height']) if (given(k) && !TILE_SIZES.includes(b[k])) return `Invalid ${k}`;
+  for (const k of ['icon_size', 'name_size', 'sub_size']) if (given(k) && !TEXT_SIZES.includes(b[k])) return `Invalid ${k}`;
+  if (given('color') && !TILE_COLORS.includes(b.color) && !HEX_COLOR.test(b.color)) return 'Invalid color';
+  return null;
+}
+
 export default async function api(fastify) {
   // Attach req.user from session cookie
   fastify.addHook('preHandler', async (req) => {
@@ -205,6 +231,8 @@ export default async function api(fastify) {
     if (!requireAdmin(req, reply)) return;
     const { section_id, name, url, subtitle, icon, open_new_tab, health_url, width, height, color, icon_size, name_size, sub_size } = req.body || {};
     if (!section_id || !name) return reply.code(400).send({ error: 'section_id and name required' });
+    const bad = itemFieldError(req.body);
+    if (bad) return reply.code(400).send({ error: bad });
     const pos = (db.prepare('SELECT COALESCE(MAX(position),-1)+1 AS p FROM items WHERE section_id=?').get(section_id)).p;
     const info = db.prepare(
       'INSERT INTO items (section_id, name, url, subtitle, icon, open_new_tab, health_url, width, height, color, icon_size, name_size, sub_size, position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
@@ -218,6 +246,8 @@ export default async function api(fastify) {
     const it = db.prepare('SELECT * FROM items WHERE id=?').get(req.params.id);
     if (!it) return reply.code(404).send({ error: 'Item not found' });
     const b = req.body || {};
+    const bad = itemFieldError(b);
+    if (bad) return reply.code(400).send({ error: bad });
     db.prepare('UPDATE items SET name=?, url=?, subtitle=?, icon=?, open_new_tab=?, health_url=?, width=?, height=?, color=?, icon_size=?, name_size=?, sub_size=? WHERE id=?')
       .run(
         b.name ?? it.name, b.url ?? it.url, b.subtitle ?? it.subtitle, b.icon ?? it.icon,
@@ -269,8 +299,13 @@ export default async function api(fastify) {
     const t = db.prepare('SELECT * FROM themes WHERE id=?').get(req.params.id);
     if (!t) return reply.code(404).send({ error: 'Theme not found' });
     const { name, is_dark, tokens } = req.body || {};
+    const newName = name ?? t.name;
+    if (!String(newName).trim()) return reply.code(400).send({ error: 'Name required' });
+    if (db.prepare('SELECT 1 FROM themes WHERE name=? AND id<>?').get(newName, t.id)) {
+      return reply.code(409).send({ error: 'A theme with that name already exists' });
+    }
     db.prepare('UPDATE themes SET name=?, is_dark=?, tokens=? WHERE id=?')
-      .run(name ?? t.name, (is_dark ?? t.is_dark) ? 1 : 0, tokens ? JSON.stringify(tokens) : t.tokens, t.id);
+      .run(newName, (is_dark ?? t.is_dark) ? 1 : 0, tokens ? JSON.stringify(tokens) : t.tokens, t.id);
     const out = db.prepare('SELECT id, name, is_dark, is_builtin, tokens FROM themes WHERE id=?').get(t.id);
     return { ...out, is_dark: !!out.is_dark, is_builtin: !!out.is_builtin, tokens: JSON.parse(out.tokens) };
   });
@@ -292,7 +327,8 @@ export default async function api(fastify) {
 
   fastify.post('/users', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const { username, password, role, avatar } = req.body || {};
+    const { password, role, avatar } = req.body || {};
+    const username = String(req.body?.username ?? '').trim(); // login trims too
     if (!username || !password) return reply.code(400).send({ error: 'Username and password required' });
     if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) {
       return reply.code(409).send({ error: 'Username already taken' });
@@ -307,6 +343,11 @@ export default async function api(fastify) {
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
     if (!u) return reply.code(404).send({ error: 'User not found' });
     const { username, password, role, avatar } = req.body || {};
+    const newUsername = username === undefined ? u.username : String(username).trim();
+    if (!newUsername) return reply.code(400).send({ error: 'Username required' });
+    if (db.prepare('SELECT 1 FROM users WHERE username=? AND id<>?').get(newUsername, u.id)) {
+      return reply.code(409).send({ error: 'Username already taken' });
+    }
     const newRole = role === undefined ? u.role : (role === 'admin' ? 'admin' : 'viewer');
     // Don't allow removing the last admin
     if (u.role === 'admin' && newRole !== 'admin') {
@@ -314,7 +355,7 @@ export default async function api(fastify) {
       if (admins <= 1) return reply.code(400).send({ error: 'Cannot demote the last admin' });
     }
     const newAvatar = avatar === undefined ? u.avatar : (avatar || null);
-    db.prepare('UPDATE users SET username=?, role=?, avatar=? WHERE id=?').run(username ?? u.username, newRole, newAvatar, u.id);
+    db.prepare('UPDATE users SET username=?, role=?, avatar=? WHERE id=?').run(newUsername, newRole, newAvatar, u.id);
     if (password) db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(password), u.id);
     return db.prepare('SELECT id, username, role, avatar, created_at FROM users WHERE id=?').get(u.id);
   });
